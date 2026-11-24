@@ -21,10 +21,15 @@ GRID_CONFIG = {
     "offset_y": 28
 }
 
-
 BOT_ROUTES = {
-    "bot_1": [(6, 15), (6, 22)],
-    "bot_2": [(12, 1), (12, 10)]
+    # Бот 1: Патрулирует предфинишный коридор (строка 2) в правой части карты
+    # Ходит горизонтально от 24-го до 39-го столбца (прямо перед порталом!)
+    "bot_1": [(2, 24), (2, 25), (2, 26), (2, 27), (2, 28), (2, 29), (2, 30),
+              (2, 31), (2, 32), (2, 33), (2, 34), (2, 35), (2, 36), (2, 37), (2, 38), (2, 39)],
+
+    # Бот 2: Патрулирует вертикальный проход в правой половине (столбец 32)
+    # Ходит сверху вниз от 13-й до 19-й строки, охраняя подступы к выходу
+    "bot_2": [(13, 32), (14, 32), (15, 32), (16, 32), (17, 32), (18, 32), (19, 32)]
 }
 
 
@@ -138,18 +143,53 @@ class BaseEntity:
 # 5. КЛАСС БОТОВ
 # ==============================================================================
 class PatrolBot(BaseEntity):
-    """Патрульный бот (Наследует всё от BaseEntity)"""
+    """Патрульный бот (Наследует всё от BaseEntity и ходит по готовому списку клеток)"""
 
-    def __init__(self, route_points, color_hex="#ff2846"):
-        # Берём самую первую клетку из списка маршрута как стартовую позицию
-        start_r, start_c = route_points[0]
+    def __init__(self, route_points, color_hex="#ff2846", speed=2):
+        # ИСПРАВЛЕНИЕ ВЕКА: Берем СТРОГО первую точку из списка через [0]
+        # Теперь программа ЖЕЛЕЗНО запустится без белых окон и вылетов!
+        if route_points and len(route_points) > 0:
+            start_r, start_c = route_points[0]
+        else:
+            start_r, start_c = 20, 10  # Дефолтная безопасная точка, если список пустой
 
-        # Передаем координаты Всеотцу, задаем красный цвет врага и скорость 2
-        super().__init__(start_r, start_c, color_hex, speed=2)
+        super().__init__(start_r, start_c, color_hex, speed=speed)
 
-        # Запоминаем весь список точек для будущего патрулирования
-        self.route = route_points
-        self.target_idx = 1  # Индекс следующей точки, к которой пойдет бот
+        self.base_route = route_points if route_points else []
+        self.path = list(self.base_route)
+
+    def move_along_path(self):
+        """Плавное попиксельное движение по точкам патруля"""
+        if not self.path:
+            # Если дошел до конца — разворачиваем маршрут и идем обратно
+            self.base_route = self.base_route[::-1]
+            self.path = list(self.base_route)
+            return
+
+        # Берем текущую целевую клетку из списка
+        target_row, target_col = self.path[0]
+
+        # Переводим её в точные пиксели экрана
+        target_x = GRID_CONFIG["offset_x"] + target_col * GRID_CONFIG["tile_size"] + GRID_CONFIG["tile_size"] // 2
+        target_y = GRID_CONFIG["offset_y"] + target_row * GRID_CONFIG["tile_size"] + GRID_CONFIG["tile_size"] // 2
+
+        # Плавное движение по оси X
+        if self.x < target_x:
+            self.x = min(self.x + self.speed, target_x)
+        elif self.x > target_x:
+            self.x = max(self.x - self.speed, target_x)
+
+        # Плавное движение по оси Y
+        if self.y < target_y:
+            self.y = min(self.y + self.speed, target_y)
+        elif self.y > target_y:
+            self.y = max(self.y - self.speed, target_y)
+
+        # Если физически встали в центр клетки — переключаемся на следующую
+        if self.x == target_x and self.y == target_y:
+            self.row = target_row
+            self.col = target_col
+            self.path.pop(0)
 
 
 # ==============================================================================
@@ -221,20 +261,25 @@ class GameMapWidget(QWidget):
                 raw_data = json.load(f)
                 self.matrix = [list(row) for row in raw_data["graveyard"]]
 
+        # Считаем количество строк
         self.rows = len(self.matrix)
+        # Считаем количество столбцов (символов в первой строке)
         self.cols = len(self.matrix[0]) if self.rows > 0 else 0
+
 
         self.saved_row = None
         self.saved_col = None
 
         # Создаем робота на старте
+        # Спавним робота на старте
         self.robot = RobotPlayer(20, 3)
 
-        # Создаем список из двух красных ботов, выдергивая маршруты из словаря
+        # Задаем ботам разные скорости: Бот 1 — шустрый (скорость 2), Бот 2 — медленный перехватчик (скорость 1)
         self.bots = [
-            PatrolBot(BOT_ROUTES["bot_1"]),
-            PatrolBot(BOT_ROUTES["bot_2"])
+            PatrolBot(BOT_ROUTES["bot_1"], speed=2),
+            PatrolBot(BOT_ROUTES["bot_2"], speed=1)
         ]
+
 
         # Запускаем главный игровой цикл (60 FPS -> 16 миллисекунд)
         self.game_timer = QTimer()
@@ -274,13 +319,16 @@ class GameMapWidget(QWidget):
                     self.robot.path = calculated_path
                     print(f"Путь рассчитан алгоритмом A*! Длина маршрута: {len(calculated_path)} шагов.")
 
-    # === ВОТ ОН, НАШ НОВЫЙ МЕТОД ОБНОВЛЕНИЯ ИГРЫ ===
     def update_game_state(self):
         """Каждые 16мс этот метод вызывается таймером автоматически"""
-        # Приказываем роботу сделать один микро-шаг по пикселям
+        # 1. Двигаем нашего робота
         self.robot.move_along_path()
 
-        # Даем приказ PyQt6 принудительно вызвать paintEvent, чтобы обновить экран
+        # 2. ЦИКЛ ДЛЯ БОТОВ: Перебираем список врагов и запускаем их движение по списку
+        for bot in self.bots:
+            bot.move_along_path()
+
+        # 3. Перерисовываем весь экран
         self.update()
 
 
