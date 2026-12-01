@@ -1,4 +1,3 @@
-
 import sys
 import os
 import json
@@ -6,6 +5,11 @@ import heapq
 from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget, QDialog, QLabel, QPushButton, QVBoxLayout
 from PyQt6.QtGui import QPainter, QPixmap, QPen, QColor, QGuiApplication, QCursor
 from PyQt6.QtCore import Qt, QTimer, QElapsedTimer
+from PyQt6.QtGui import QImageReader
+import sqlite3
+import uuid
+import platform
+from datetime import datetime, timezone
 
 # НАСТРОЙКИ
 GRID_CONFIG = {"tile_size": 25, "offset_x": 28, "offset_y": 28}
@@ -17,6 +21,198 @@ BOT_ROUTES = {
     ],
     "bot_2": [(4,34),(4,35),(4,36),(4,37),(5,37),(6,37)]
 }
+
+
+class DatabaseManager:
+    def __init__(self, db_path="cyberrunner.db"):
+        self.db_path = db_path
+        self.connection = sqlite3.connect(self.db_path)
+        print('БАЗА ПОДКЛЮЧЕНА!')
+        self.connection.row_factory = sqlite3.Row
+
+        self.connection.execute("PRAGMA foreign_keys = ON")
+        self.connection.execute("PRAGMA journal_mode = WAL")
+        self.connection.execute("PRAGMA busy_timeout = 5000")
+
+        self.create_tables()
+        self.player_id = self.get_or_create_player()
+        self.session_id = self.start_session()
+
+        print("ИГровой сеанс созданЖ", self.session_id)
+        print("что то непонятное(айди игрока(", self.player_id)
+
+    @staticmethod
+    def get_time():
+        return datetime.now(timezone.utc).isoformat()
+
+    def create_tables(self):
+        with self.connection:
+
+            self.connection.executescript("""
+                CREATE TABLE IF NOT EXISTS players (
+                    player_id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    os_name TEXT,
+                    os_version TEXT,
+                    python_version TEXT,
+                    game_version TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    player_id TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT,
+                    FOREIGN KEY (player_id)
+                        REFERENCES players(player_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS attempts (
+                    attempt_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT,
+                    duration_seconds REAL,
+                    clicks INTEGER DEFAULT 0,
+                    collisions INTEGER DEFAULT 0,
+                    result TEXT,
+                    FOREIGN KEY (session_id)
+                        REFERENCES sessions(session_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    attempt_id TEXT,
+                    event_type TEXT NOT NULL,
+                    event_time TEXT NOT NULL,
+                    details TEXT,
+                    FOREIGN KEY (session_id)
+                        REFERENCES sessions(session_id),
+                    FOREIGN KEY (attempt_id)
+                        REFERENCES attempts(attempt_id)
+                );
+            """)
+
+    def get_or_create_player(self):
+        row = self.connection.execute(
+            "SELECT player_id FROM players LIMIT 1"
+        ).fetchone()
+
+        if row:
+            return row["player_id"]
+
+        player_id = str(uuid.uuid4())
+
+        with self.connection:
+            self.connection.execute("""
+                INSERT INTO players
+                (player_id, created_at, os_name, os_version,
+                 python_version, game_version)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                player_id,
+                self.get_time(),
+                platform.system(),
+                platform.release(),
+                platform.python_version(),
+                "1.0"
+            ))
+
+        return player_id
+
+    def start_session(self):
+        session_id = str(uuid.uuid4())
+
+        with self.connection:
+            self.connection.execute("""
+                INSERT INTO sessions
+                (session_id, player_id, started_at)
+                VALUES (?, ?, ?)
+            """, (
+                session_id,
+                self.player_id,
+                self.get_time()
+            ))
+
+        return session_id
+
+    def start_attempt(self):
+        attempt_id = str(uuid.uuid4())
+
+        with self.connection:
+            self.connection.execute("""
+                INSERT INTO attempts
+                (attempt_id, session_id, started_at)
+                VALUES (?, ?, ?)
+            """, (
+                attempt_id,
+                self.session_id,
+                self.get_time()
+            ))
+
+        self.log_event("attempt_started", attempt_id=attempt_id)
+        return attempt_id
+
+    def log_event(self, event_type, details=None, attempt_id=None):
+        with self.connection:
+            self.connection.execute("""
+                INSERT INTO events
+                (session_id, attempt_id, event_type, event_time, details)
+                VALUES (?, ?, ?, ?, ?)
+            """, (
+                self.session_id,
+                attempt_id,
+                event_type,
+                self.get_time(),
+                details
+            ))
+
+    def finish_attempt(self, attempt_id, result, clicks, collisions=0):
+        row = self.connection.execute("""
+            SELECT started_at FROM attempts
+            WHERE attempt_id = ?
+        """, (attempt_id,)).fetchone()
+
+        if not row:
+            return
+
+        start = datetime.fromisoformat(row["started_at"])
+        end = datetime.now(timezone.utc)
+        duration = (end - start).total_seconds()
+
+        with self.connection:
+            self.connection.execute("""
+                UPDATE attempts
+                SET ended_at = ?, duration_seconds = ?,
+                    clicks = ?, collisions = ?, result = ?
+                WHERE attempt_id = ?
+            """, (
+                end.isoformat(),
+                duration,
+                clicks,
+                collisions,
+                result,
+                attempt_id
+            ))
+
+        self.log_event(
+            "attempt_finished",
+            details=result,
+            attempt_id=attempt_id
+        )
+
+    def close(self):
+        with self.connection:
+            self.connection.execute("""
+                UPDATE sessions
+                SET ended_at = ?
+                WHERE session_id = ?
+            """, (self.get_time(), self.session_id))
+
+        self.connection.close()
+
+
 
 # ПОИСК ПУТИ A*
 class Pathfinder:
@@ -113,6 +309,68 @@ class RobotPlayer(BaseEntity):
     def __init__(self, r, c):
         super().__init__(r, c, "#00d2ff", 3)
         self.path = []
+        self.direction = "front"
+        self.load_sprites()
+
+    # def draw(self, painter):
+    #     if not self.sprites or self.sprites[self.direction].isNull():
+    #         super().draw(painter)
+    #         return
+    #
+    #     sprite = self.sprites[self.direction].scaled(
+    #         25, 25,
+    #         Qt.AspectRatioMode.KeepAspectRatio,
+    #         Qt.TransformationMode.SmoothTransformation
+    #     )
+    #
+    #
+    #     painter.drawPixmap(
+    #         int(self.x - sprite.width() / 2),
+    #         int(self.y - sprite.height() / 2),
+    #         sprite
+    #     )
+
+    def load_sprites(self):
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        sprite_path = os.path.join(base_dir, "assets", "sprites.png")
+        sheet = QPixmap(sprite_path)
+
+        if sheet.isNull():
+            print("ОШИБКА: Не удалось загрузить assets/sprites.png!")
+            self.sprites = {}
+            self.direction = "front"
+            return
+
+        print("Спрайты успешно загружены!")
+
+        self.sprites = {
+            "front": sheet.copy(165, 332, 255, 403),
+            "back": sheet.copy(519, 332, 251, 403),
+            "left": sheet.copy(883, 332, 225, 403),
+            "right": sheet.copy(1234, 332, 219, 403)
+        }
+
+        self.direction = "front"
+
+        for name, sprite in self.sprites.items():
+            print(name, sprite.width(), sprite.height(),
+                  "Пустой:", sprite.isNull())
+
+
+    def draw(self, painter):
+        if not self.sprites:
+            super().draw(painter)
+            return
+        sprite = self.sprites.get(self.direction, self.sprites["front"])
+        tile_size = GRID_CONFIG["tile_size"]
+        sprite = sprite.scaled(
+            tile_size, tile_size,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation
+        )
+        draw_x = int(self.x - sprite.width()/2)
+        draw_y = int(self.y - sprite.height()/2)
+        painter.drawPixmap(draw_x, draw_y, sprite)
 
     def move_along_path(self):
         if not self.path:
@@ -120,6 +378,24 @@ class RobotPlayer(BaseEntity):
         target_row, target_col = self.path[0]
         target_x = GRID_CONFIG["offset_x"] + target_col*GRID_CONFIG["tile_size"] + GRID_CONFIG["tile_size"]//2
         target_y = GRID_CONFIG["offset_y"] + target_row*GRID_CONFIG["tile_size"] + GRID_CONFIG["tile_size"]//2
+
+        if target_x > self.x:
+            self.direction = "right"
+        elif target_x < self.x:
+            self.direction = "left"
+        elif target_y < self.y:
+            self.direction = "back"
+        elif target_y > self.y:
+            self.direction = "front"
+
+        # Выбираем спрайт по направлению движения.
+        dx = target_x - self.x
+        dy = target_y - self.y
+        if abs(dx) > abs(dy):
+            self.direction = "right" if dx > 0 else "left"
+        elif abs(dy) > 0:
+            self.direction = "back" if dy < 0 else "front"
+
         if self.x < target_x:
             self.x = min(self.x+self.speed, target_x)
         elif self.x > target_x:
@@ -206,6 +482,7 @@ class LoseDialog(QDialog):
 class GameMapWidget(QWidget):
     def __init__(self, image_path, json_path):
         super().__init__()
+        self.db = DatabaseManager()
         self.setFixedSize(1200, 675)
         self.bg_pixmap = QPixmap(image_path) if os.path.exists(image_path) else None
         if self.bg_pixmap and self.bg_pixmap.isNull():
@@ -250,6 +527,7 @@ class GameMapWidget(QWidget):
         painter = QPainter(self)
         if self.bg_pixmap:
             painter.drawPixmap(0, 0, self.width(), self.height(), self.bg_pixmap)
+        # print("ОТРИСОВКА РОБОТА:", self.robot.x, self.robot.y)
         self.robot.draw(painter)
         for bot in self.bots:
             bot.draw(painter)
@@ -350,5 +628,4 @@ if __name__ == "__main__":
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
-
 
