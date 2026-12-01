@@ -23,6 +23,21 @@ BOT_ROUTES = {
 }
 
 
+class GameLogger:
+    def __init__(self):
+        self.log_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "game_log.txt"
+        )
+
+    def write(self, message):
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        with open(self.log_path, "a", encoding="utf-8") as file:
+            file.write(f"[{timestamp}] {message}\n")
+
+
+
 class DatabaseManager:
     def __init__(self, db_path="cyberrunner.db"):
         self.db_path = db_path
@@ -482,6 +497,11 @@ class LoseDialog(QDialog):
 class GameMapWidget(QWidget):
     def __init__(self, image_path, json_path):
         super().__init__()
+        self.logger = GameLogger()
+        self.logger.write("Игра запущена")
+
+        self.db = DatabaseManager()
+        self.logger.write("Подключение к базе данных успешно")
         self.db = DatabaseManager()
         self.setFixedSize(1200, 675)
         self.bg_pixmap = QPixmap(image_path) if os.path.exists(image_path) else None
