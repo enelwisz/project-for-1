@@ -10,6 +10,7 @@ import sqlite3
 import uuid
 import platform
 from datetime import datetime, timezone
+from PyQt6.QtWidgets import QMessageBox
 
 # НАСТРОЙКИ
 GRID_CONFIG = {"tile_size": 25, "offset_x": 28, "offset_y": 28}
@@ -639,6 +640,21 @@ class MainWindow(QMainWindow):
 
         # СТРОКА СОСТОЯНИЯ
         self.statusBar().showMessage("Игра запущена")
+
+    def closeEvent(self, event):
+        reply = QMessageBox.question(
+            self,
+            "Выход из CyberRunner AI",
+            "Ты действительно хочешь выйти из игры?",
+            QMessageBox.StandardButton.Yes |
+            QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+
+        if reply == QMessageBox.StandardButton.Yes:
+            event.accept()
+        else:
+            event.ignore()
 
     def showEvent(self, event):
         super().showEvent(event)
