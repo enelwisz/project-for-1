@@ -630,15 +630,24 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("CyberRunner AI")
-        self.game_surface = GameMapWidget("assets/graveyard_1.png", "maps.json")
+
+        self.game_surface = GameMapWidget(
+            "assets/graveyard_1.png",
+            "maps.json"
+        )
         self.setCentralWidget(self.game_surface)
+
+        # СТРОКА СОСТОЯНИЯ
+        self.statusBar().showMessage("Игра запущена")
 
     def showEvent(self, event):
         super().showEvent(event)
         window_geometry = self.frameGeometry()
         screen = QGuiApplication.screenAt(QCursor.pos())
+
         if not screen:
             screen = QGuiApplication.primaryScreen()
+
         window_geometry.moveCenter(screen.geometry().center())
         self.move(window_geometry.topLeft())
 
