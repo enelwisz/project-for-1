@@ -12,6 +12,15 @@ import platform
 from datetime import datetime, timezone
 from PyQt6.QtWidgets import QMessageBox
 
+
+def resource_path(relative_path):
+    if hasattr(sys, "_MEIPASS"):
+        base_path = sys._MEIPASS
+    else:
+        base_path = os.path.dirname(os.path.abspath(__file__))
+
+    return os.path.join(base_path, relative_path)
+
 # НАСТРОЙКИ
 GRID_CONFIG = {"tile_size": 25, "offset_x": 28, "offset_y": 28}
 PLAYER_START = (20, 3)
@@ -40,7 +49,26 @@ class GameLogger:
 
 
 class DatabaseManager:
-    def __init__(self, db_path="cyberrunner.db"):
+    def __init__(self, db_path=None):
+
+        if db_path is None:
+            app_data = os.environ.get(
+                "APPDATA",
+                os.path.expanduser("~")
+            )
+
+            db_folder = os.path.join(
+                app_data,
+                "CyberRunnerAI"
+            )
+
+            os.makedirs(db_folder, exist_ok=True)
+
+            db_path = os.path.join(
+                db_folder,
+                "cyberrunner.db"
+            )
+
         self.db_path = db_path
         self.connection = sqlite3.connect(self.db_path)
         print('БАЗА ПОДКЛЮЧЕНА!')
@@ -503,7 +531,6 @@ class GameMapWidget(QWidget):
 
         self.db = DatabaseManager()
         self.logger.write("Подключение к базе данных успешно")
-        self.db = DatabaseManager()
         self.setFixedSize(1200, 675)
         self.bg_pixmap = QPixmap(image_path) if os.path.exists(image_path) else None
         if self.bg_pixmap and self.bg_pixmap.isNull():
@@ -633,8 +660,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("CyberRunner AI")
 
         self.game_surface = GameMapWidget(
-            "assets/graveyard_1.png",
-            "maps.json"
+            resource_path("assets/graveyard_1.png"),
+            resource_path("maps.json")
         )
         self.setCentralWidget(self.game_surface)
 
