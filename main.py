@@ -35,10 +35,13 @@ BOT_ROUTES = {
 
 class GameLogger:
     def __init__(self):
-        self.log_path = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            "game_log.txt"
+        app_data = os.environ.get(
+            "APPDATA",
+            os.path.expanduser("~")
         )
+        log_folder = os.path.join(app_data, "CyberRunnerAI")
+        os.makedirs(log_folder, exist_ok=True)
+        self.log_path = os.path.join(log_folder, "game_log.txt")
 
     def write(self, message):
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
