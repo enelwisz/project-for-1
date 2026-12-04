@@ -1,0 +1,7 @@
+*.db
+*.db-shm
+*.db-wal
+game_log.txt
+__pycache__/
+build/
+dist/
